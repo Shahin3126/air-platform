@@ -163,10 +163,14 @@ class FpsCounter:
 
 
 class LatencyStats:
-    def __init__(self, max_samples: int = 300):
+    def __init__(self, max_samples: int = 300, warmup: int = 30):
         self._samples: deque[float] = deque(maxlen=max_samples)
+        self._warmup = warmup  # first inferences include model/delegate init; don't count them
 
     def add(self, ms: float) -> None:
+        if self._warmup > 0:
+            self._warmup -= 1
+            return
         self._samples.append(ms)
 
     def summary(self) -> str:
@@ -218,7 +222,7 @@ def draw_overlay(frame, result, target_px, screen_size, fps, infer_ms) -> None:
 def parse_args():
     parser = argparse.ArgumentParser(description="AIR R0 hand-pointer spike")
     parser.add_argument("--camera", type=int, default=0)
-    parser.add_argument("--backend", type=str, default="dshow", choices=["dshow", "msmf"])
+    parser.add_argument("--backend", type=str, default="msmf", choices=["dshow", "msmf"])
     parser.add_argument("--width", type=int, default=1280)
     parser.add_argument("--height", type=int, default=720)
     parser.add_argument("--alpha", type=float, default=0.35)
@@ -232,9 +236,26 @@ def main() -> None:
     enable_dpi_awareness()
     screen_w, screen_h = get_screen_size()
 
-    cap = open_camera(args.camera, args.backend, args.width, args.height)
+    # Build the detector first: if the model file is missing we fail before the camera is touched.
     landmarker = create_landmarker(args.model)
+    cap = None
+    try:
+        cap = open_camera(args.camera, args.backend, args.width, args.height)
+        print(
+            f"[R0] backend={args.backend} camera={args.camera} "
+            f"requested={args.width}x{args.height} "
+            f"reported={cap.get(cv2.CAP_PROP_FRAME_WIDTH):.0f}x{cap.get(cv2.CAP_PROP_FRAME_HEIGHT):.0f} "
+            f"screen={screen_w}x{screen_h}"
+        )
+        _run(args, cap, landmarker, screen_w, screen_h)
+    finally:
+        if cap is not None:
+            cap.release()
+        landmarker.close()
+        cv2.destroyAllWindows()
 
+
+def _run(args, cap, landmarker, screen_w: int, screen_h: int) -> None:
     area = ActiveArea()
     ema = EMA2D(alpha=args.alpha)
     fps_counter = FpsCounter()
@@ -243,45 +264,52 @@ def main() -> None:
     start_perf = time.perf_counter()
     last_ts_ms = -1
     frame_count = 0
+    bad_reads = 0
+    logged_shape = False
 
-    try:
-        while True:
-            frame = read_frame(cap)
-            if frame is None:
-                continue
-
-            ts_ms = int((time.perf_counter() - start_perf) * 1000.0)
-            if ts_ms <= last_ts_ms:
-                ts_ms = last_ts_ms + 1
-            last_ts_ms = ts_ms
-
-            result, infer_ms = detect(landmarker, frame, ts_ms)
-            latency.add(infer_ms)
-
-            pt = get_pointer_point(result)
-            if pt is not None:
-                rx, ry = remap_active_area(pt[0], pt[1], area)
-                sx, sy = to_screen(rx, ry, screen_w, screen_h)
-                target_px = ema.update(sx, sy)
-            else:
-                ema.reset()
-                target_px = None
-
-            fps = fps_counter.tick()
-            draw_overlay(frame, result, target_px, (screen_w, screen_h), fps, infer_ms)
-            cv2.imshow("AIR R0 Spike", frame)
-
-            frame_count += 1
-            if frame_count % 60 == 0:
-                print(f"[R0] fps={fps:.1f} {latency.summary()} screen=({screen_w}x{screen_h})")
-
-            key = cv2.waitKey(1) & 0xFF
-            if key in (ord("q"), 27):
+    while True:
+        frame = read_frame(cap)
+        if frame is None:
+            bad_reads += 1
+            if bad_reads >= 60:
+                print("[R0] camera stopped delivering frames; exiting")
                 break
-    finally:
-        cap.release()
-        landmarker.close()
-        cv2.destroyAllWindows()
+            if cv2.waitKey(10) & 0xFF in (ord("q"), 27):
+                break
+            continue
+        bad_reads = 0
+        if not logged_shape:
+            print(f"[R0] first frame shape (h,w,c) = {frame.shape}")
+            logged_shape = True
+
+        ts_ms = int((time.perf_counter() - start_perf) * 1000.0)
+        if ts_ms <= last_ts_ms:
+            ts_ms = last_ts_ms + 1
+        last_ts_ms = ts_ms
+
+        result, infer_ms = detect(landmarker, frame, ts_ms)
+        latency.add(infer_ms)
+
+        pt = get_pointer_point(result)
+        if pt is not None:
+            rx, ry = remap_active_area(pt[0], pt[1], area)
+            sx, sy = to_screen(rx, ry, screen_w, screen_h)
+            target_px = ema.update(sx, sy)
+        else:
+            ema.reset()
+            target_px = None
+
+        fps = fps_counter.tick()
+        draw_overlay(frame, result, target_px, (screen_w, screen_h), fps, infer_ms)
+        cv2.imshow("AIR R0 Spike", frame)
+
+        frame_count += 1
+        if frame_count % 60 == 0:
+            print(f"[R0] fps={fps:.1f} {latency.summary()} screen=({screen_w}x{screen_h})")
+
+        key = cv2.waitKey(1) & 0xFF
+        if key in (ord("q"), 27):
+            break
 
 
 if __name__ == "__main__":
