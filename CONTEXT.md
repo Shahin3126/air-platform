@@ -30,7 +30,7 @@
 - Use a calibrated threshold on `R`; `0.25` was only an illustrative starting example, not a confirmed production value.
 - MediaPipe normalized coordinates: `x,y` are relative to frame dimensions; `x` increases rightward and `y` downward.
 - **R0 locked mirroring convention:** flip the camera frame exactly once in `read_frame()` using `cv2.flip(frame, 1)`. MediaPipe landmarks are then already in the mirrored frame coordinate system; do **not** apply an additional `1 - x` transform. Preview and pointer use this same convention. R1 must preserve it unless a deliberate, tested coordinate-system change is approved.
-- Screen mapping: `Xs = xm * W`, `Ys = y * H`; clamp to `0..W-1` and `0..H-1` respectively.
+- Screen mapping: use the landmark `x,y` from the already-flipped frame directly: `Xs = x * W`, `Ys = y * H`; do not apply a second horizontal transform. Clamp to `0..W-1` and `0..H-1` respectively.
 - R0 smoothing baseline: Exponential Moving Average (EMA), `St = alpha * Xt + (1 - alpha) * S(t-1)`; lower `alpha` smooths more but adds lag, higher `alpha` responds faster but passes more jitter.
 - One Euro Filter is a later comparison: estimate velocity `v = (xt - x(t-1)) / dt`; adaptive cutoff `fc = fmin + beta * abs(v_hat)`; `tau = 1 / (2*pi*fc)`; `alpha = 1 / (1 + tau/dt)`. Faster movement raises cutoff/alpha and reduces smoothing; slower movement increases smoothing.
 - R0 remains visual-only: camera preview, landmarks, FPS/inference logging, mirrored coordinate transform, and smoothing; **no real OS mouse control**.
