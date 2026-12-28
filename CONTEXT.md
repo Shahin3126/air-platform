@@ -1,10 +1,11 @@
-﻿# AIR Platform — Shared Project Context (ChatGPT ↔ Claude)
+# AIR Platform — Shared Project Context (ChatGPT ↔ Claude)
 
 ## Goal & Roles
 - **Project:** AIRCONTROL — local-first, webcam-based touchless Windows pointer & click (MVP).
 - **Platform:** Windows laptop, Python, OpenCV, MediaPipe Tasks (Hand Landmarker), NumPy, PySide6.
-- **ChatGPT role:** Explain core logic, math, and concepts.
-- **Claude role:** Implementation, debugging, and verification against this file.
+- **ChatGPT role (primary):** Planning, architecture, concepts/learning, implementation, code review, GitHub management, documentation, debugging/testing guidance, and progress tracking.
+- **Claude role (secondary reviewer):** Independent code/architecture/security/performance review; identify bugs, challenge assumptions, and provide a second opinion. No parallel implementation or architecture changes unless requested.
+- **Source of truth:** GitHub repository; keep project decisions and status consolidated in this `CONTEXT.md`.
 
 ## Locked MVP Scope (R1)
 - Launch inactive; explicit Start/Stop; visible active/paused status.
@@ -28,7 +29,7 @@
 - Hand reference distance: `Dh = sqrt((x0 - x9)^2 + (y0 - y9)^2)`; normalized pinch ratio: `R = Dp / Dh`.
 - Use a calibrated threshold on `R`; `0.25` was only an illustrative starting example, not a confirmed production value.
 - MediaPipe normalized coordinates: `x,y` are relative to frame dimensions; `x` increases rightward and `y` downward.
-- Horizontal mirror transform: `xm = 1 - x`; keep `y` unchanged. Ensure preview mirroring and pointer-coordinate mirroring use one consistent convention to avoid double-mirroring.
+- **R0 locked mirroring convention:** flip the camera frame exactly once in `read_frame()` using `cv2.flip(frame, 1)`. MediaPipe landmarks are then already in the mirrored frame coordinate system; do **not** apply an additional `1 - x` transform. Preview and pointer use this same convention. R1 must preserve it unless a deliberate, tested coordinate-system change is approved.
 - Screen mapping: `Xs = xm * W`, `Ys = y * H`; clamp to `0..W-1` and `0..H-1` respectively.
 - R0 smoothing baseline: Exponential Moving Average (EMA), `St = alpha * Xt + (1 - alpha) * S(t-1)`; lower `alpha` smooths more but adds lag, higher `alpha` responds faster but passes more jitter.
 - One Euro Filter is a later comparison: estimate velocity `v = (xt - x(t-1)) / dt`; adaptive cutoff `fc = fmin + beta * abs(v_hat)`; `tau = 1 / (2*pi*fc)`; `alpha = 1 / (1 + tau/dt)`. Faster movement raises cutoff/alpha and reduces smoothing; slower movement increases smoothing.
@@ -41,13 +42,28 @@
 - Windows display scaling (125–150%) can make logical and physical screen coordinates differ; verify DPI awareness before relying on pixel mapping.
 - Record frame timing consistently; FPS and inference time are different measurements and should be logged separately.
 
+## R0 Verified Results (by Claude, 2026-12-23)
+- **Measured by user:** Media Foundation (`msmf`) worked on camera index 0 after reboot; approximately 30.7 FPS loop and 8.7 ms inference were reported. It is not recorded whether 8.7 ms is mean or p50; actual delivered resolution and tuned alpha remain unconfirmed.
+- **Verified by code audit / synthetic tests (not a physical-camera test):** exactly one frame flip and no `1 - x`; DPI awareness is enabled before screen-size/window use; timestamps are strictly increasing; active-area and screen coordinates are clamped; EMA rejects alpha outside `(0,1]` and reset passes the next sample through.
+- **EMA response estimate:** at 30 FPS and alpha 0.35, a step response reaches about 63% in 100 ms and 95% in 233 ms.
+- **R0 fixes prepared:** initialize the landmarker before opening the camera and centralize cleanup; handle repeated failed frame reads and keep quit responsive; default to tested `msmf`; skip the first 30 inference samples in latency statistics; log requested/reported camera resolution and first-frame shape; ignore local model files in Git.
+- **Evidence boundary:** the audit and synthetic math checks do not establish camera stability, pointer usability, or physical display-coordinate correctness. Those still require local verification.
+
 ## Current Stage
-- **Next:** R0 Spike (camera preview, MediaPipe Tasks landmarks, FPS/inference logging, mirrored smoothing math — NO real mouse control yet).
+- **R0 Spike:** implemented and code-audited; still visual-only (no OS mouse control).
+- **Open verification checks:**
+  - Confirm printed screen dimensions match the laptop's physical display resolution under the current Windows scaling setting.
+  - Confirm reported camera resolution and first-frame shape; note if the camera negotiates a different resolution.
+  - Run a sustained camera session and confirm no frame-read failures, resource leaks, or unexpected exit.
+  - Confirm mirrored preview and pointer minimap move in the same direction; do not add `1 - x`.
+  - Measure inference mean/p50/p95 after warm-up and record the exact statistic represented by the reported 8.7 ms.
+  - Test EMA alpha values and record the selected value based on jitter-versus-lag observations.
 
 ## Session Changelog (Newest First)
 
 | Date | AI | Stage | Summary of Decisions / Changes | Commit Tag / Next Step |
 | :--- | :--- | :--- | :--- | :--- |
+| 2026-12-28 | [chatgpt] | R0 Verify | Prepared lifecycle, failed-read, latency warm-up, backend-default, resolution-logging, and model-ignore fixes; documented single-flip convention and verification boundaries. | PR: feature/r0-verification-fixes |
 | 2026-12-23 | [chatgpt] | R0 Learning | Set landmark 5 as pointer baseline; documented normalized pinch ratio, mirrored screen mapping, clamping, EMA baseline, One Euro equations, and DPI/mirroring edge cases. | Next: [claude] implement/verify R0 visual-only spike |
 | 2026-12-23 | [claude] | SRS Review | Promoted hotkey stop & mirroring to P0; flagged pinch drift, unnormalized threshold, DPI scaling, LGPL check; reordered to R0 Spike first. | Next: [chatgpt] R0 math & concepts |
 | 2026-12-23 | [chatgpt] | SRS v1 | Defined AIR Platform baseline (AIRCONTROL, AIRCONNECT, AIRASSIST), safety gate, and modular architecture. | Reviewed by [claude] |
